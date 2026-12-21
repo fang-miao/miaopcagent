@@ -1,0 +1,8 @@
+{
+  "tunnels": [
+    { "name": "main", "key": "tunnel_key", "host": "pcagent@YOUR_VPS_IP" }
+  ],
+  "servers": [
+    { "name": "my-vps", "host": "YOUR_VPS_IP" }
+  ]
+}
