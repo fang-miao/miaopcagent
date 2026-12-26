@@ -1,11 +1,11 @@
-// MiaoPCAgent v1.4 - reverse-tunnel PC agent for Muse
-// Binds 127.0.0.1 only. Reachable from your VPS via SSH reverse tunnel
+// MiaoPCAgent v1.5 - reverse-tunnel PC agent for Muse
+// Binds 127.0.0.1 only. Reachable via your VPS SSH reverse tunnel
 // (VPS 127.0.0.1:18766 -> this PC 127.0.0.1:8766). No inbound ports.
 // v1.1 (2026-12-21): Bearer token auth (token.txt beside this file,
 // fail-closed when missing) + STOP file kill switch checked per request.
 // v1.2 (2026-12-21): write scope all drives (token file still protected,
 // overwrite auto-backup), /search filename search, /open via explorer,
-// /servers connectivity check.
+// /servers connectivity check for servers listed in config.json.
 // v1.4 (2026-12-21): /gui screenshot+click+type+key+activate via gui.ps1,
 // /readb64 chunked binary read (screenshot pullback).
 // v1.3 (2026-12-21): /search uses own Everything index instance
@@ -23,8 +23,15 @@ const LOG = path.join(ROOT, "logs");
 const STOP_FILE = path.join(ROOT, "STOP");
 fs.mkdirSync(LOG, { recursive: true });
 
-let TOKEN = "";
-try { TOKEN = fs.readFileSync(path.join(ROOT, "token.txt"), "utf8").trim(); } catch (e) { TOKEN = ""; }
+// v1.5 (2026-12-25 hardening): per-route tokens. Any present token file
+// is accepted; delete a file + restart to revoke that route alone.
+const TOKENS = {};
+for (const file of fs.readdirSync(ROOT)) {
+  const m = /^token(?:-([\w-]+))?\.txt$/.exec(file);
+  if (!m) continue;
+  try { const v = fs.readFileSync(path.join(ROOT, file), "utf8").trim(); if (v) TOKENS[m[1] || "legacy"] = v; } catch (e) {}
+}
+const TOKEN = Object.values(TOKENS)[0] || "";
 
 const BLOCKED = [
   /format\s+[a-z]:/i, /diskpart/i, /bcdedit/i, /cipher\s+\/w/i,
@@ -49,7 +56,7 @@ function readBody(req) {
   });
 }
 function writable(p) {
-  // v1.2: all drives writable; token file protected
+  // v1.2: all drives writable; token files protected
   // separately, overwrite auto-backup, everything audited.
   return /^[A-Za-z]:\\/.test(path.resolve(p));
 }
@@ -83,11 +90,19 @@ function tcpCheck(host, port, timeoutMs) {
   });
 }
 function authorized(req) {
-  if (!TOKEN) return false;
   const h = String(req.headers["authorization"] || "");
   const given = h.startsWith("Bearer ") ? h.slice(7) : "";
-  const a = Buffer.from(given), b = Buffer.from(TOKEN);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
+  if (!given) return false;
+  const a = Buffer.from(given);
+  return Object.values(TOKENS).some((t) => {
+    const b = Buffer.from(t);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  });
+}
+function isTokenPath(p) {
+  const r = path.resolve(p).toLowerCase();
+  return path.dirname(r) === ROOT.toLowerCase() &&
+    /^token(?:-[\w-]+)?\.txt$/.test(path.basename(r));
 }
 
 const server = http.createServer(async (req, res) => {
@@ -95,7 +110,7 @@ const server = http.createServer(async (req, res) => {
   try {
     const stopped = fs.existsSync(STOP_FILE);
     if (url.pathname === "/health") {
-      return send(res, stopped ? 503 : 200, { ok: !stopped, stopped, agent: "MiaoPCAgent", version: "1.4.0", auth: TOKEN ? "token" : "missing-token", host: process.env.COMPUTERNAME || "", time: Date.now() });
+      return send(res, stopped ? 503 : 200, { ok: !stopped, stopped, agent: "MiaoPCAgent", version: "1.5.0", auth: TOKEN ? "token" : "missing-token", host: process.env.COMPUTERNAME || "", time: Date.now() });
     }
     if (stopped) { audit("stopped-reject", url.pathname, false); return send(res, 503, { error: "agent stopped by kill switch (STOP file present)" }); }
     if (!authorized(req)) { audit("auth-reject", url.pathname, false); return send(res, 401, { error: "unauthorized" }); }
@@ -122,7 +137,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === "/read") {
       const p = url.searchParams.get("path");
-      if (path.resolve(p).toLowerCase() === path.join(ROOT, "token.txt").toLowerCase()) {
+      if (isTokenPath(p)) {
         audit("read-denied-token", p, false);
         return send(res, 403, { error: "token file is not readable via agent" });
       }
@@ -133,7 +148,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/write" && req.method === "POST") {
       const p = url.searchParams.get("path");
       if (!writable(p)) { audit("write-denied", p, false); return send(res, 403, { error: "write path must be an absolute drive path" }); }
-      if (path.resolve(p).toLowerCase() === path.join(ROOT, "token.txt").toLowerCase()) {
+      if (isTokenPath(p)) {
         audit("write-denied-token", p, false);
         return send(res, 403, { error: "token file is not writable via agent" });
       }
@@ -194,7 +209,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === "/readb64") {
       const p = url.searchParams.get("path") || "";
-      if (!p || path.resolve(p).toLowerCase() === path.join(ROOT, "token.txt").toLowerCase()) {
+      if (!p || isTokenPath(p)) {
         return send(res, 403, { error: "path not allowed" });
       }
       const offset = Math.max(0, parseInt(url.searchParams.get("offset") || "0", 10) || 0);
@@ -212,7 +227,10 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === "/servers") {
       let servers = [];
-      try { servers = JSON.parse(fs.readFileSync(path.join(ROOT, "config.json"), "utf8")).servers || []; } catch (e) {}
+      try {
+        const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, "config.json"), "utf8"));
+        if (Array.isArray(cfg.servers)) servers = cfg.servers.filter((x) => x && x.host);
+      } catch (e) {}
       const results = [];
       for (const s of servers) {
         results.push({ name: s.name, ssh: await tcpCheck(s.host, 22, 5000), https443: await tcpCheck(s.host, 443, 5000) });
@@ -226,4 +244,4 @@ const server = http.createServer(async (req, res) => {
     return send(res, 500, { error: e.message });
   }
 });
-server.listen(PORT, "127.0.0.1", () => console.log("MiaoPCAgent v1.4 listening 127.0.0.1:" + PORT + " auth=" + (TOKEN ? "token" : "MISSING-TOKEN")));
+server.listen(PORT, "127.0.0.1", () => console.log("MiaoPCAgent v1.5 listening 127.0.0.1:" + PORT + " auth=" + (TOKEN ? "token" : "MISSING-TOKEN")));

@@ -56,7 +56,7 @@ switch ($Action) {
     $small.Save($path, [System.Drawing.Imaging.ImageFormat]::Jpeg)
     $g.Dispose(); $bmp.Dispose(); $small.Dispose()
     $len = (Get-Item $path).Length
-    "{`"ok`":true,`"path`":`"D:\\RJ\\MiaoPCAgent\\shot.jpg`",`"bytes`":$len,`"screenW`":$($b.Width),`"screenH`":$($b.Height),`"shotW`":$Width,`"shotH`":$h}"
+    @{ok=$true;path=$path;bytes=$len;screenW=$b.Width;screenH=$b.Height;shotW=$Width;shotH=$h} | ConvertTo-Json -Compress
   }
   "click" {
     [MiaoMouse]::SetCursorPos($X, $Y) | Out-Null

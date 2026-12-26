@@ -6,3 +6,5 @@ shot.jpg
 *.log
 everything/
 __pycache__/
+token*.txt
+routes.json

@@ -9,14 +9,19 @@ description: 给用户的 Windows 电脑装一个自建远程操控 agent（Miao
 
 ```
 Muse 云电脑 --SSH--> 用户的 VPS --SSH 反向隧道--> 用户的 Windows 电脑
-              (令牌只存在 VPS 与电脑上，不进聊天)
+              (令牌只存在 Muse 云电脑与用户电脑上，VPS 上不放令牌)
 ```
 
-- 电脑端：`agent.js`（Node 零依赖，监听 127.0.0.1:8766）+ `gui.ps1`
+- 电脑端：`agent.js` v1.5（Node 零依赖，监听 127.0.0.1:8766）+ `gui.ps1`
   （截图/点击/打字/按键）+ 看门狗 `start.ps1`（开机自启、断线重连）。
-- VPS 端：受限用户 `pcagent`（无 shell，只能转发 127.0.0.1:18766）
-  + 调用器 `miaopc-call.py` + 令牌文件。
-- Muse 端：`scripts/client/client.py`，环境变量配 VPS 地址。
+  v1.5 起支持每条隧道独立令牌：`token-<线路名>.txt`（如
+  `token-main.txt`/`token-backup.txt`），旧 `token.txt` 仍兼容；
+  任一线路令牌泄露只吊销该线路。
+- VPS 端：受限用户 `pcagent`（无 shell，只能转发 127.0.0.1:18766）。
+  **VPS 上不存令牌、不放调用器**——VPS 被攻陷也拿不到电脑控制权。
+- Muse 端：`scripts/client/pc2.py`，SSH 本地转发到 VPS 的
+  127.0.0.1:18766 再带对应线路令牌调用 agent；令牌存
+  `~/.config/miaopcagent/token-<线路名>`（chmod 600）。
 
 能力：命令执行、文件读写（覆盖自动备份）、全盘文件名搜索
 （可选 Everything 索引）、打开应用、服务器连通检查、截图 +
@@ -44,9 +49,11 @@ Muse 云电脑 --SSH--> 用户的 VPS --SSH 反向隧道--> 用户的 Windows �
 ### 2. VPS 端部署
 1. 把电脑端隧道公钥传到 VPS，运行
    `scripts/server/setup-server.sh '<公钥>'` 建受限 pcagent 用户。
-2. `scripts/client/miaopc-call.py` 放到 VPS `~/.local/bin/`（chmod 700）。
-3. 同一份令牌放到 VPS `~/.config/miaopcagent/token`（chmod 600），
-   经 SSH 直传，不进聊天。
+2. VPS 上**不放调用器、不存令牌**（v1.5 安全模型）；调用器
+   `scripts/client/pc2.py` 只跑在 Muse 云电脑上。
+3. 每条隧道一份独立令牌：电脑端 `token-<线路名>.txt` 与 Muse
+   云电脑 `~/.config/miaopcagent/token-<线路名>`（chmod 600）配对，
+   经安全通道直传，不进聊天、不经 VPS 落盘。
 4. Muse 云电脑的 SSH 公钥加入 VPS 登录用户的 authorized_keys。
 
 ### 3. 启动与自测（不过关不算完成）
@@ -84,3 +91,12 @@ Muse 云电脑 --SSH--> 用户的 VPS --SSH 反向隧道--> 用户的 Windows �
 每步目标 ≤10 秒。
 
 发送/提交/付款类动作必须是用户明确说过的最后一步。
+
+## 更新记录
+
+- v1.5（2026-12-25，连带风险审计后加固）：每条隧道独立令牌
+  （`token-<线路名>.txt`，全部令牌文件受保护不可经 agent 读写）；
+  令牌与调用器撤出 VPS，Muse 端改 SSH 本地转发调用（`pc2.py`，
+  主/备双线路自动切换）；旧统一令牌已吊销。配套运维：VPS 开
+  ufw + fail2ban、关 sshd X11/agent 转发、服务器之间不留互登钥匙。
+- v1.4（2026-12-21）：视觉操控 `/gui`、全盘搜索、双隧道。
